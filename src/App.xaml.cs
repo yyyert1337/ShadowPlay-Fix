@@ -10,6 +10,14 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Any(a => a.Equals("--patch-toast", StringComparison.OrdinalIgnoreCase)))
+        {
+            var service = new PatcherService();
+            service.PatchOverlayToastElevated();
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Any(a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase)))
         {
             var service = new PatcherService();

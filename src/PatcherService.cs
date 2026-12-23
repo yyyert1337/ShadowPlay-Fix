@@ -107,6 +107,8 @@ public sealed class PatcherService
         if (IsFixActive())
             return;
 
+        _ = TrySuppressProtectedToast();
+        RunOneShotAndLog(waitSeconds: 60);
         StartWatchdogProcess(waitSeconds: 60);
     }
 
@@ -117,11 +119,16 @@ public sealed class PatcherService
         if (IsFixActive())
             return (true, "Watchdog is already running.");
 
+        if (!TrySuppressProtectedToast())
+            RequestElevatedToastPatch();
+
+        await Task.Run(() => RunOneShotAndLog(waitSeconds: 10));
+
         var proc = StartWatchdogProcess(waitSeconds: 10);
         if (proc is null)
             return (false, "Failed to launch patcher process.");
 
-        await Task.Delay(1200);
+        await Task.Delay(800);
 
         if (proc.HasExited)
         {
@@ -134,23 +141,109 @@ public sealed class PatcherService
         return (true, "Instant Replay protection bypass is active.");
     }
 
-    private Process? StartWatchdogProcess(int waitSeconds)
+    private void RunOneShotAndLog(int waitSeconds)
     {
-        // Truncate old log on fresh start so hook verification reflects the current session
         try
         {
             Directory.CreateDirectory(AppDataDir);
-            File.WriteAllText(LogPath, string.Empty);
+            var psi = new ProcessStartInfo
+            {
+                FileName = PatcherExePath,
+                Arguments = $"--wait {waitSeconds} --no-wait-for-keypress",
+                WorkingDirectory = BinDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc is null) return;
+
+            string stdout = proc.StandardOutput.ReadToEnd();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(15000);
+
+            File.WriteAllText(LogPath, stdout + Environment.NewLine + stderr);
         }
         catch
         {
-            // Ignore if locked
+            // Ignore logging errors
         }
+    }
 
+    public void PatchOverlayToastElevated()
+    {
+        if (TrySuppressProtectedToast())
+        {
+            foreach (var p in Process.GetProcessesByName("NVIDIA Overlay"))
+            {
+                try { p.Kill(); } catch { } finally { p.Dispose(); }
+            }
+        }
+    }
+
+    private static void RequestElevatedToastPatch()
+    {
+        var selfExe = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(selfExe) || !File.Exists(selfExe))
+            return;
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = selfExe,
+                Arguments = "--patch-toast",
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+            proc?.WaitForExit(10000);
+        }
+        catch
+        {
+            // User declined UAC; continue with in-memory bypass.
+        }
+    }
+
+    private static bool TrySuppressProtectedToast()
+    {
+        string oscDir = @"C:\Program Files\NVIDIA Corporation\NVIDIA app\osc";
+        if (!Directory.Exists(oscDir)) return true;
+
+        try
+        {
+            foreach (string jsFile in Directory.GetFiles(oscDir, "main.*.js"))
+            {
+                string raw = File.ReadAllText(jsFile, System.Text.Encoding.UTF8);
+                string updated = System.Text.RegularExpressions.Regex.Replace(
+                    raw, @"this\.oscNotificationService\.show\([^)]*ProtectedContentWarning[^)]*\)", "void 0");
+
+                if (updated != raw)
+                {
+                    string bak = jsFile + ".original";
+                    if (!File.Exists(bak)) File.Copy(jsFile, bak);
+                    File.WriteAllText(jsFile, updated, new System.Text.UTF8Encoding(false));
+                }
+            }
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private Process? StartWatchdogProcess(int waitSeconds)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = PatcherExePath,
-            Arguments = $"--watchdog --wait {waitSeconds} --log \"{LogPath}\"",
+            Arguments = $"--watchdog --wait {waitSeconds}",
             WorkingDirectory = BinDir,
             UseShellExecute = false,
             CreateNoWindow = true
