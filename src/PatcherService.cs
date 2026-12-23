@@ -107,7 +107,10 @@ public sealed class PatcherService
         if (IsFixActive())
             return;
 
-        _ = TrySuppressProtectedToast();
+        var (_, modified) = TrySuppressProtectedToast();
+        if (modified)
+            RestartNvidiaOverlay();
+
         RunOneShotAndLog(waitSeconds: 60);
         StartWatchdogProcess(waitSeconds: 60);
     }
@@ -119,8 +122,11 @@ public sealed class PatcherService
         if (IsFixActive())
             return (true, "Watchdog is already running.");
 
-        if (!TrySuppressProtectedToast())
+        var (canWrite, modified) = TrySuppressProtectedToast();
+        if (!canWrite)
             RequestElevatedToastPatch();
+        else if (modified)
+            RestartNvidiaOverlay();
 
         await Task.Run(() => RunOneShotAndLog(waitSeconds: 10));
 
@@ -174,12 +180,16 @@ public sealed class PatcherService
 
     public void PatchOverlayToastElevated()
     {
-        if (TrySuppressProtectedToast())
+        var (canWrite, modified) = TrySuppressProtectedToast();
+        if (canWrite && modified)
+            RestartNvidiaOverlay();
+    }
+
+    private static void RestartNvidiaOverlay()
+    {
+        foreach (var p in Process.GetProcessesByName("NVIDIA Overlay"))
         {
-            foreach (var p in Process.GetProcessesByName("NVIDIA Overlay"))
-            {
-                try { p.Kill(); } catch { } finally { p.Dispose(); }
-            }
+            try { p.Kill(); } catch { } finally { p.Dispose(); }
         }
     }
 
@@ -206,11 +216,12 @@ public sealed class PatcherService
         }
     }
 
-    private static bool TrySuppressProtectedToast()
+    private static (bool CanWrite, bool Modified) TrySuppressProtectedToast()
     {
         string oscDir = @"C:\Program Files\NVIDIA Corporation\NVIDIA app\osc";
-        if (!Directory.Exists(oscDir)) return true;
+        if (!Directory.Exists(oscDir)) return (true, false);
 
+        bool anyModified = false;
         try
         {
             foreach (string jsFile in Directory.GetFiles(oscDir, "main.*.js"))
@@ -224,17 +235,18 @@ public sealed class PatcherService
                     string bak = jsFile + ".original";
                     if (!File.Exists(bak)) File.Copy(jsFile, bak);
                     File.WriteAllText(jsFile, updated, new System.Text.UTF8Encoding(false));
+                    anyModified = true;
                 }
             }
-            return true;
+            return (true, anyModified);
         }
         catch (UnauthorizedAccessException)
         {
-            return false;
+            return (false, false);
         }
         catch
         {
-            return true;
+            return (true, false);
         }
     }
 
@@ -252,25 +264,23 @@ public sealed class PatcherService
         return Process.Start(psi);
     }
 
-    public async Task<(bool Success, string Message)> DisableFixAsync()
+    private static void StopWatchdogProcesses()
     {
-        var procs = Process.GetProcessesByName(WatchdogProcessName);
-        foreach (var p in procs)
+        foreach (var p in Process.GetProcessesByName(WatchdogProcessName))
         {
             try
             {
                 p.Kill(entireProcessTree: true);
                 p.WaitForExit(2000);
             }
-            catch
-            {
-                // Ignore if already exited
-            }
-            finally
-            {
-                p.Dispose();
-            }
+            catch { }
+            finally { p.Dispose(); }
         }
+    }
+
+    public async Task<(bool Success, string Message)> DisableFixAsync()
+    {
+        StopWatchdogProcesses();
 
         // Restart the user-session SPUser nvcontainer so in-memory hooks are cleared immediately
         await RestartUserNvContainerAsync();

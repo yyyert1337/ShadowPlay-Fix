@@ -10,8 +10,11 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        base.OnStartup(e);
+
         if (e.Args.Any(a => a.Equals("--patch-toast", StringComparison.OrdinalIgnoreCase)))
         {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var service = new PatcherService();
             service.PatchOverlayToastElevated();
             Shutdown(0);
@@ -20,6 +23,7 @@ public partial class App : Application
 
         if (e.Args.Any(a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase)))
         {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var service = new PatcherService();
             service.RunSilentWatchdog();
             Shutdown(0);
@@ -34,7 +38,9 @@ public partial class App : Application
             return;
         }
 
-        base.OnStartup(e);
+        var mainWindow = new MainWindow();
+        MainWindow = mainWindow;
+        mainWindow.Show();
     }
 
     protected override void OnExit(ExitEventArgs e)
